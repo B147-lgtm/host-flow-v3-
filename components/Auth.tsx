@@ -71,17 +71,18 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
     
     try {
       const remoteData = await cloudSync.pull(email, password);
-      setTimeout(() => {
-        setIsLoading(false);
-        if (remoteData?.currentUser) {
-          onLogin(remoteData.currentUser, email, password, remoteData);
-        } else {
-          setError("Incorrect password. Please verify your credentials.");
-        }
-      }, 1200);
+      setIsLoading(false);
+      
+      if (remoteData?.currentUser) {
+        onLogin(remoteData.currentUser, email, password, remoteData);
+      } else {
+        // If account exists but pull returned null, it's either wrong password 
+        // or the vault was never initialized.
+        setError("Invalid credentials. If this is a new account, please ensure you completed onboarding on your first device.");
+      }
     } catch (err) {
       setIsLoading(false);
-      setError("Cloud security handshake failed. Please try again.");
+      setError("Cloud security handshake failed. Check your internet connection.");
     }
   };
 
@@ -105,6 +106,7 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
   };
 
   const startConfirmation = async () => {
+    setError(null);
     setState('CONFIRMING');
     setIsLoading(true);
 
@@ -121,14 +123,35 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
       createdAt: new Date().toISOString()
     };
 
-    // Register email existence in the cloud first
-    await cloudSync.registerEmail(email);
+    try {
+      // CRITICAL: Initialize the Cloud Vault immediately during signup
+      // This prevents the "Incorrect Password" bug on first re-login
+      const pushSuccess = await cloudSync.push(email, password, { 
+        currentUser: newUser, 
+        lastSyncedAt: Date.now(),
+        properties: [],
+        allBookings: [],
+        allTransactions: [],
+        allGuests: []
+      });
 
-    // Initial data push will happen in App.tsx after onLogin
-    setTimeout(() => {
+      if (pushSuccess) {
+        // Register email existence in the cloud discovery index
+        await cloudSync.registerEmail(email);
+        setTimeout(() => {
+          setIsLoading(false);
+          onLogin(newUser, email, password, null);
+        }, 1500);
+      } else {
+        setIsLoading(false);
+        setState('SIGN_UP_ROLE');
+        setError("Cloud Vault initialization failed. Please try again.");
+      }
+    } catch (err) {
       setIsLoading(false);
-      onLogin(newUser, email, password, null);
-    }, 2000);
+      setState('SIGN_UP_ROLE');
+      setError("Cloud connection error. Registry could not be finalized.");
+    }
   };
 
   const isPasswordMatch = password.length > 0 && password === confirmPassword;
@@ -185,7 +208,7 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
                   <div className="w-6 h-6 bg-emerald-100 rounded-full flex items-center justify-center">
                     <UserIcon className="w-3.5 h-3.5 text-emerald-600" />
                   </div>
-                  <span className="text-sm font-semibold text-slate-700">{email}</span>
+                  <span className="text-sm font-semibold text-slate-700 truncate max-w-[150px]">{email}</span>
                 </div>
               </div>
               <h2 className="text-3xl font-light text-slate-900">Enter Password</h2>
@@ -264,6 +287,12 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
               <h2 className="text-3xl font-light text-slate-900">Security</h2>
               <p className="text-xs text-slate-500 font-bold uppercase tracking-widest mt-2">Vault Credentials</p>
             </div>
+            {error && (
+              <div className="p-4 bg-rose-50 border border-rose-100 rounded-xl flex items-start gap-3 text-rose-600 text-xs font-medium leading-relaxed">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                {error}
+              </div>
+            )}
             <div className="space-y-4">
               <div className="space-y-1.5">
                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1 flex items-center gap-2"><Mail className="w-3 h-3 text-emerald-600" /> Email Address</label>
@@ -280,11 +309,6 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
                 </label>
                 <input required type="password" placeholder="••••••••" className={`w-full px-5 py-4 bg-white border rounded-xl text-slate-900 outline-none focus:ring-4 transition-all font-medium shadow-sm ${confirmPassword.length > 0 ? (isPasswordMatch ? 'border-emerald-500 focus:ring-emerald-50' : 'border-rose-300 focus:ring-rose-50') : 'border-slate-200 focus:border-emerald-600 focus:ring-emerald-50'}`} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} />
               </div>
-              {!isPasswordMatch && confirmPassword.length > 0 && (
-                <p className="text-[10px] font-bold text-rose-500 uppercase tracking-tight flex items-center gap-2">
-                  <AlertCircle className="w-3 h-3" /> Passwords must match exactly
-                </p>
-              )}
             </div>
             <div className="flex items-center justify-between pt-4">
               <button type="button" onClick={() => setState('SIGN_UP_PERSONAL')} className="text-sm font-bold text-slate-400">Back</button>
@@ -300,6 +324,12 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
               <h2 className="text-3xl font-light text-slate-900">Final Step</h2>
               <p className="text-sm text-slate-500 mt-2">Select your hosting role</p>
             </div>
+            {error && (
+              <div className="p-4 bg-rose-50 border border-rose-100 rounded-xl flex items-start gap-3 text-rose-600 text-xs font-medium leading-relaxed mb-4">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                {error}
+              </div>
+            )}
             <div className="space-y-2.5">
               {Object.values(UserRole).map(role => (
                 <button 
@@ -329,8 +359,8 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
                 <UserCheck className="w-12 h-12 animate-bounce" />
              </div>
              <div>
-                <h2 className="text-2xl font-light text-slate-900 uppercase tracking-tight">Vault Initializing</h2>
-                <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest mt-2">Syncing credentials to Cloud Storage...</p>
+                <h2 className="text-2xl font-light text-slate-900 uppercase tracking-tight">Cloud Vault Initializing</h2>
+                <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest mt-2">Creating permanent secure ledger...</p>
              </div>
              <div className="flex flex-col items-center gap-4">
                 <Loader2 className="w-8 h-8 text-emerald-600 animate-spin" />

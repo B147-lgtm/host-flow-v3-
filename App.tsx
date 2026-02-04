@@ -223,6 +223,7 @@ const App: React.FC = () => {
       localStorage.setItem(STORAGE_KEY_STATE, JSON.stringify(stateToPersist));
 
       if (syncTimeoutRef.current) window.clearTimeout(syncTimeoutRef.current);
+      // Reduced debounce from 5s to 2s for faster persistence
       syncTimeoutRef.current = window.setTimeout(() => {
         setIsSyncing(true);
         cloudSync.push(userEmail, userPassword, stateToPersist).then((success) => {
@@ -231,7 +232,7 @@ const App: React.FC = () => {
             setLastSyncedAt(now);
           }
         });
-      }, 5000); 
+      }, 2000); 
     }
   }, [properties, activePropertyId, currentView, allBookings, allTransactions, allGuests, allStaffLogs, allInventory, userEmail, userPassword, currentUser, dataReadyForPush, stayPackages]);
 
