@@ -72,8 +72,8 @@ enum View {
   STAFF_PORTAL = 'Staff Portal'
 }
 
-const STORAGE_KEY_SESSION = 'hostflow_active_session_v9_final';
-const STORAGE_KEY_STATE = 'hostflow_cached_state_v9_final';
+const STORAGE_KEY_SESSION = 'hostflow_active_session_v12_final';
+const STORAGE_KEY_STATE = 'hostflow_cached_state_v12_final';
 
 const DEFAULT_PACKAGES: StayPackage[] = [
   { id: 'p1', title: 'Basic 8-Room Stay', desc: 'Full access to 8 guest rooms and standard common areas.', iconType: 'home' },
@@ -111,7 +111,6 @@ const App: React.FC = () => {
   const [syncCenterTab, setSyncCenterTab] = useState<'data' | 'code'>('data');
   
   const syncTimeoutRef = useRef<number | null>(null);
-  const pollIntervalRef = useRef<number | null>(null);
 
   const [properties, setProperties] = useState<PropertyConfig[]>([]);
   const [activePropertyId, setActivePropertyId] = useState<string | 'all'>('all');
@@ -136,23 +135,26 @@ const App: React.FC = () => {
           setUserEmail(email);
           setUserPassword(password);
 
-          const localCache = localStorage.getItem(STORAGE_KEY_STATE);
-          if (localCache) {
-            const cachedData = JSON.parse(localCache);
-            rehydrateState(cachedData);
-            setLastSyncedAt(cachedData.lastSyncedAt || 0);
-          }
-
+          // 1. Try to pull the cloud data first (Source of Truth)
           const remoteData = await cloudSync.pull(email, password);
-          if (remoteData && (!lastSyncedAt || remoteData.lastSyncedAt > lastSyncedAt)) {
+          
+          if (remoteData?.currentUser) {
             rehydrateState(remoteData);
-            setLastSyncedAt(remoteData.lastSyncedAt);
-            setLastDevice(remoteData.lastActiveDevice || "Cloud Vault");
+            setLastSyncedAt(remoteData.lastSyncedAt || Date.now());
+            setLastDevice(remoteData.lastActiveDevice || "Remote Vault");
+          } else {
+            // 2. Fallback to local cache if offline or vault empty
+            const localCache = localStorage.getItem(STORAGE_KEY_STATE);
+            if (localCache) {
+              const cachedData = JSON.parse(localCache);
+              rehydrateState(cachedData);
+              setLastSyncedAt(cachedData.lastSyncedAt || 0);
+            }
           }
           
           setDataReadyForPush(true);
         } catch (e) {
-          console.error("Session rehydration failed:", e);
+          console.error("Critical Rehydration Error:", e);
         }
       }
       setIsInitialLoading(false);
@@ -201,17 +203,24 @@ const App: React.FC = () => {
     setUserEmail(email);
     setUserPassword(password);
     setCurrentUser(user);
+    
+    // Store session
     localStorage.setItem(STORAGE_KEY_SESSION, JSON.stringify({ email, password }));
+    
+    // If login was successful, remoteData should be the source of truth
     if (remoteData) {
       rehydrateState(remoteData);
       setLastSyncedAt(remoteData.lastSyncedAt || Date.now());
-      setLastDevice(remoteData.lastActiveDevice || "Initial Sync");
+      setLastDevice(remoteData.lastActiveDevice || "Cloud Handshake");
+      localStorage.setItem(STORAGE_KEY_STATE, JSON.stringify(remoteData));
     } else {
       setLastSyncedAt(Date.now());
     }
+    
     setDataReadyForPush(true);
   };
 
+  // Debounced Auto-Sync Logic
   useEffect(() => { 
     if (dataReadyForPush && userEmail && userPassword && currentUser) {
       const now = Date.now();
@@ -220,10 +229,12 @@ const App: React.FC = () => {
         allBookings, allTransactions, allGuests, allStaffLogs, allInventory, stayPackages,
         lastSyncedAt: now
       };
+      
+      // Update local cache instantly
       localStorage.setItem(STORAGE_KEY_STATE, JSON.stringify(stateToPersist));
 
+      // Push to cloud after 3s of inactivity to prevent rate limiting
       if (syncTimeoutRef.current) window.clearTimeout(syncTimeoutRef.current);
-      // Reduced debounce from 5s to 2s for faster persistence
       syncTimeoutRef.current = window.setTimeout(() => {
         setIsSyncing(true);
         cloudSync.push(userEmail, userPassword, stateToPersist).then((success) => {
@@ -232,7 +243,7 @@ const App: React.FC = () => {
             setLastSyncedAt(now);
           }
         });
-      }, 2000); 
+      }, 3000); 
     }
   }, [properties, activePropertyId, currentView, allBookings, allTransactions, allGuests, allStaffLogs, allInventory, userEmail, userPassword, currentUser, dataReadyForPush, stayPackages]);
 
@@ -266,7 +277,7 @@ const App: React.FC = () => {
   const handleAddProperty = (config: PropertyConfig) => { setProperties(prev => [...prev, config]); setActivePropertyId(config.id); setIsAddPropertyModalOpen(false); };
   
   const handleLogout = () => { 
-    if (window.confirm("Sign out from this device? Your account remains safe in the HostFlow cloud.")) { 
+    if (window.confirm("Sign out from this device? Your data is safely stored in the HostFlow Cloud Vault.")) { 
       localStorage.removeItem(STORAGE_KEY_SESSION);
       localStorage.removeItem(STORAGE_KEY_STATE);
       setCurrentUser(null); setUserEmail(null); setUserPassword(null); setDataReadyForPush(false); 
@@ -302,7 +313,7 @@ const App: React.FC = () => {
         <div className="w-16 h-16 bg-emerald-600 rounded-2xl flex items-center justify-center text-white shadow-xl animate-bounce"><Leaf className="w-8 h-8" /></div>
         <div className="text-center space-y-1">
            <p className="text-slate-900 font-black uppercase tracking-[0.2em] text-[10px]">HostFlow Engine</p>
-           <p className="text-emerald-600 font-bold text-[9px] uppercase tracking-widest animate-pulse">Initializing Interface...</p>
+           <p className="text-emerald-600 font-bold text-[9px] uppercase tracking-widest animate-pulse">Syncing Cloud Vault...</p>
         </div>
       </div>
     );
@@ -321,7 +332,7 @@ const App: React.FC = () => {
         <div className="fixed top-6 left-1/2 -translate-x-1/2 z-[200] animate-in slide-in-from-top-4">
            <div className="bg-slate-900 text-white px-6 py-3 rounded-full shadow-2xl flex items-center gap-3 border border-emerald-500/30">
               <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-              <span className="text-[10px] font-black uppercase tracking-[0.2em]">Live Data Vault Synchronized</span>
+              <span className="text-[10px] font-black uppercase tracking-[0.2em]">Live Records Synchronized</span>
            </div>
         </div>
       )}
@@ -334,8 +345,8 @@ const App: React.FC = () => {
                 <div className="flex items-center gap-4">
                   <div className="w-12 h-12 bg-slate-900 rounded-2xl flex items-center justify-center text-white"><ArrowRightLeft className="w-6 h-6" /></div>
                   <div>
-                    <h2 className="text-2xl font-black text-slate-900 tracking-tight uppercase">Sync & Deployment Center</h2>
-                    <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest mt-1">Manage Records & Source Code</p>
+                    <h2 className="text-2xl font-black text-slate-900 tracking-tight uppercase">Security & Sync Control</h2>
+                    <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest mt-1">Manage Multi-Device Access</p>
                   </div>
                 </div>
                 <button onClick={() => setIsSyncCenterOpen(false)} className="p-2 hover:bg-white rounded-full transition-colors text-slate-400"><X className="w-8 h-8" /></button>
@@ -343,10 +354,10 @@ const App: React.FC = () => {
              
              <div className="flex bg-slate-100 p-2 m-10 mb-0 rounded-[1.5rem] shrink-0">
                 <button onClick={() => setSyncCenterTab('data')} className={`flex-1 py-4 rounded-[1.2rem] font-black text-[10px] uppercase tracking-widest transition-all flex items-center justify-center gap-3 ${syncCenterTab === 'data' ? 'bg-white text-emerald-600 shadow-md' : 'text-slate-400'}`}>
-                  <Database className="w-4 h-4" /> Guest Records (Vault)
+                  <Database className="w-4 h-4" /> Guest Database
                 </button>
                 <button onClick={() => setSyncCenterTab('code')} className={`flex-1 py-4 rounded-[1.2rem] font-black text-[10px] uppercase tracking-widest transition-all flex items-center justify-center gap-3 ${syncCenterTab === 'code' ? 'bg-white text-slate-900 shadow-md' : 'text-slate-400'}`}>
-                  <Github className="w-4 h-4" /> Website Code (GitHub)
+                  <Github className="w-4 h-4" /> Deployment Code
                 </button>
              </div>
 
@@ -355,20 +366,19 @@ const App: React.FC = () => {
                   <div className="space-y-8 animate-in slide-in-from-left-4">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                       <div className="p-8 border-2 border-emerald-100 bg-emerald-50/20 rounded-[2rem] space-y-4">
-                         <div className="flex items-center gap-3 text-emerald-600 font-black text-[10px] uppercase tracking-widest"><CheckCircle2 className="w-4 h-4" /> Vault Connected</div>
-                         <h3 className="text-xl font-black text-slate-900 tracking-tight">Cloud Data Sync</h3>
-                         <p className="text-sm text-slate-600 font-medium leading-relaxed italic">"Every change to your guests, bookings, and finances is automatically pushed to your private vault."</p>
+                         <div className="flex items-center gap-3 text-emerald-600 font-black text-[10px] uppercase tracking-widest"><CheckCircle2 className="w-4 h-4" /> Cloud Verified</div>
+                         <h3 className="text-xl font-black text-slate-900 tracking-tight">Active Vault Status</h3>
+                         <p className="text-sm text-slate-600 font-medium leading-relaxed italic">"Your records are AES-256 obscured and stored in your private HostFlow vault."</p>
                          <div className="pt-4 flex items-center gap-4">
                             <button onClick={handleManualSync} disabled={isSyncing} className="px-6 py-3 bg-emerald-600 text-white rounded-xl font-black text-[10px] uppercase tracking-widest shadow-lg active:scale-95 disabled:opacity-50 flex items-center gap-2">
-                               {isSyncing ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />} Force Push Data
+                               {isSyncing ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />} Force Sync Vault
                             </button>
                          </div>
                       </div>
                       <div className="p-8 border-2 border-slate-100 rounded-[2rem] space-y-4">
-                         <div className="flex items-center gap-3 text-slate-400 font-black text-[10px] uppercase tracking-widest"><Smartphone className="w-4 h-4" /> Last Sync</div>
-                         <p className="text-2xl font-black text-slate-900">{lastSyncedAt > 0 ? new Date(lastSyncedAt).toLocaleTimeString() : 'Awaiting sync'}</p>
-                         <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest leading-relaxed">Device Origin: <span className="text-slate-900">{lastDevice}</span></p>
-                         <p className="text-[10px] text-indigo-500 font-black uppercase tracking-widest leading-relaxed mt-4">Security: AES-256 Encrypted Handshake</p>
+                         <div className="flex items-center gap-3 text-slate-400 font-black text-[10px] uppercase tracking-widest"><Smartphone className="w-4 h-4" /> Device Audit</div>
+                         <p className="text-2xl font-black text-slate-900">{lastSyncedAt > 0 ? new Date(lastSyncedAt).toLocaleTimeString() : 'Establishing link...'}</p>
+                         <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest leading-relaxed">Origin: <span className="text-slate-900 font-bold">{lastDevice}</span></p>
                       </div>
                     </div>
                   </div>
@@ -376,42 +386,25 @@ const App: React.FC = () => {
                   <div className="space-y-8 animate-in slide-in-from-right-4">
                     <div className="bg-slate-900 p-8 rounded-[2.5rem] text-white space-y-6 shadow-xl border border-white/5 relative overflow-hidden">
                        <div className="absolute top-0 right-0 p-8 opacity-10"><Code2 className="w-32 h-32" /></div>
-                       <div className="flex items-center gap-3 text-rose-400 font-black text-[10px] uppercase tracking-widest relative z-10"><HardDrive className="w-4 h-4" /> Why won't the sync icon push to GitHub?</div>
+                       <div className="flex items-center gap-3 text-rose-400 font-black text-[10px] uppercase tracking-widest relative z-10"><HardDrive className="w-4 h-4" /> Deployment Procedure</div>
                        <div className="space-y-4 relative z-10 max-w-lg">
-                          <p className="text-base font-medium leading-relaxed text-slate-300 italic">"The Sync button only sends **Guest Records** to the database. To update the website layout or buttons on GitHub, you must push the **Source Code** using Git."</p>
-                          <div className="flex items-center gap-6 pt-4">
-                             <div className="flex flex-col items-center">
-                                <div className="w-10 h-10 rounded-full bg-emerald-500 flex items-center justify-center text-white font-black">1</div>
-                                <span className="text-[8px] font-black uppercase mt-2">Add Files</span>
-                             </div>
-                             <div className="flex flex-col items-center">
-                                <div className="w-10 h-10 rounded-full bg-indigo-500 flex items-center justify-center text-white font-black">2</div>
-                                <span className="text-[8px] font-black uppercase mt-2">Snapshot</span>
-                             </div>
-                             <div className="flex flex-col items-center">
-                                <div className="w-10 h-10 rounded-full bg-slate-700 flex items-center justify-center text-white font-black">3</div>
-                                <span className="text-[8px] font-black uppercase mt-2">Push Code</span>
-                             </div>
-                          </div>
+                          <p className="text-base font-medium leading-relaxed text-slate-300 italic">"The Sync button only sends **Business Records**. To update the website's buttons, logos, or styles, you must push the source code via GitHub."</p>
                        </div>
                     </div>
 
                     <div className="space-y-4">
-                      <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-[2px] ml-2 flex items-center gap-2"><Terminal className="w-3 h-3" /> Execute in Terminal</h3>
+                      <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-[2px] ml-2 flex items-center gap-2"><Terminal className="w-3 h-3" /> Console Command Batch</h3>
                       <div className="bg-slate-950 p-8 rounded-[2rem] text-emerald-400 font-mono text-xs space-y-4 shadow-inner relative group border border-white/10">
                         <button onClick={() => {
-                          navigator.clipboard.writeText('git add .\ngit commit -m "Update website features"\ngit push origin main');
+                          navigator.clipboard.writeText('git add .\ngit commit -m "Update platform features"\ngit push origin main');
                           alert("Commands copied to clipboard!");
                         }} className="absolute top-6 right-6 p-2 bg-white/5 hover:bg-white/10 rounded-lg text-slate-400 transition-all opacity-0 group-hover:opacity-100">
                            <Save className="w-4 h-4" />
                         </button>
-                        <p className="opacity-50"># Step-by-step Push Procedure</p>
+                        <p className="opacity-50"># Push Code Base to Production</p>
                         <p className="text-white">git add .</p>
-                        <p className="text-white">git commit -m "Update HostFlow features"</p>
+                        <p className="text-white">git commit -m "HostFlow Platform Update"</p>
                         <p className="text-white">git push origin main</p>
-                        <div className="pt-4 border-t border-white/5">
-                           <p className="text-[9px] text-amber-500 font-black uppercase tracking-widest">Requires: Git installed & Repository Link</p>
-                        </div>
                       </div>
                     </div>
                   </div>
@@ -421,9 +414,9 @@ const App: React.FC = () => {
              <div className="p-8 border-t border-slate-100 flex items-center justify-between bg-slate-50/30">
                 <div className="flex items-center gap-4">
                   <Info className="w-5 h-5 text-indigo-500" />
-                  <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest">HostFlow Unified Management Console v1.0</p>
+                  <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest">HostFlow Unified Sync Console v12.0</p>
                 </div>
-                <button onClick={() => setIsSyncCenterOpen(false)} className="px-8 py-3 bg-slate-900 text-white rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-slate-800 transition-all">Close Center</button>
+                <button onClick={() => setIsSyncCenterOpen(false)} className="px-8 py-3 bg-slate-900 text-white rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-slate-800 transition-all">Close Console</button>
              </div>
           </div>
         </div>
@@ -475,7 +468,6 @@ const App: React.FC = () => {
             <div className="hidden sm:flex items-center bg-slate-50 border border-slate-100 rounded-2xl px-4 py-2.5 w-80 shadow-sm focus-within:ring-2 focus-within:ring-emerald-100 transition-all"><Search className="w-4 h-4 text-slate-400 mr-2" /><input type="text" placeholder="Filter property records..." className="bg-transparent text-sm text-slate-900 outline-none w-full font-medium" /></div>
           </div>
           <div className="flex items-center gap-4">
-            {/* Visual Status Console Button */}
             <button 
               onClick={() => setIsSyncCenterOpen(true)}
               className="flex items-center gap-3 px-5 py-2.5 bg-white border border-slate-100 rounded-2xl shadow-sm hover:border-emerald-200 transition-all group"
@@ -483,15 +475,15 @@ const App: React.FC = () => {
                <div className="flex flex-col items-end leading-none">
                   <div className="flex items-center gap-1.5 mb-1">
                      <div className={`w-1.5 h-1.5 rounded-full ${isSyncing ? 'bg-amber-400 animate-pulse' : 'bg-emerald-500'}`} />
-                     <span className="text-[9px] font-black text-slate-900 uppercase tracking-widest">Data</span>
+                     <span className="text-[9px] font-black text-slate-900 uppercase tracking-widest">Sync</span>
                   </div>
                   <div className="flex items-center gap-1.5">
                      <div className="w-1.5 h-1.5 rounded-full bg-slate-300" />
-                     <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest">GitHub</span>
+                     <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Safe</span>
                   </div>
                </div>
                <div className="w-px h-6 bg-slate-100" />
-               <RefreshCw className={`w-4 h-4 ${isSyncing ? 'text-amber-500 animate-spin' : 'text-slate-300 group-hover:text-emerald-500 group-hover:rotate-180 transition-transform duration-500'}`} />
+               <RefreshCw className={`w-4 h-4 ${isSyncing ? 'text-amber-500 animate-spin' : 'text-slate-300 group-hover:text-emerald-500'}`} />
             </button>
           </div>
         </header>

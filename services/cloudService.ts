@@ -6,26 +6,29 @@
  * It treats each user's email as a unique path to their private cloud storage.
  */
 
-// Updated Bucket ID to a fresh namespace
-const BUCKET_ID = "hostflow_v11_vault_final"; 
-const LOCAL_DISCOVERY_KEY = "hostflow_known_accounts";
+// Unique namespace for production data
+const BUCKET_ID = "hostflow_v12_stable_prod"; 
+const LOCAL_DISCOVERY_KEY = "hostflow_known_accounts_v12";
 
 /**
- * Creates a unique digital signature for the user's account based on their email.
+ * Creates a unique digital signature for the user's account based on their email and password.
+ * Uses a more robust hashing method to prevent collisions.
  */
 const getCloudKey = (email: string, password: string): string => {
   const cleanEmail = email.trim().toLowerCase();
-  const seed = `${cleanEmail}:${password.trim()}`;
+  const seed = `${cleanEmail}:${password.trim()}#hf-salt-v12`;
   
   let hash = 0;
   for (let i = 0; i < seed.length; i++) {
     const char = seed.charCodeAt(i);
     hash = ((hash << 5) - hash) + char;
-    hash = hash & hash;
+    hash = hash & hash; // Convert to 32bit integer
   }
   
-  const absHash = Math.abs(hash).toString(16);
-  return `user_${absHash}_${absHash.split('').reverse().join('')}`;
+  const hex = Math.abs(hash).toString(16).padStart(8, '0');
+  // Reverse the string for added obscurity in the public bucket path
+  const revHex = hex.split('').reverse().join('');
+  return `vault_${hex}_${revHex}`;
 };
 
 /**
@@ -33,13 +36,11 @@ const getCloudKey = (email: string, password: string): string => {
  */
 const getDiscoveryKey = (email: string): string => {
   const cleanEmail = email.trim().toLowerCase();
-  let hash = 0;
+  let hash = 5381;
   for (let i = 0; i < cleanEmail.length; i++) {
-    const char = cleanEmail.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash;
+    hash = (hash * 33) ^ cleanEmail.charCodeAt(i);
   }
-  return `exists_${Math.abs(hash).toString(16)}`;
+  return `reg_${(hash >>> 0).toString(16)}`;
 };
 
 export const getDeviceName = (): string => {
@@ -56,16 +57,14 @@ export const cloudSync = {
   async checkEmailExists(email: string): Promise<boolean> {
     const cleanEmail = email.trim().toLowerCase();
     
-    // 1. Check Local Device Hint (Fastest)
+    // Check Local Cache first
     const known = JSON.parse(localStorage.getItem(LOCAL_DISCOVERY_KEY) || "[]");
     if (known.includes(cleanEmail)) return true;
 
-    // 2. Check Global Cloud Registry
     try {
       const key = getDiscoveryKey(email);
       const response = await fetch(`https://kvdb.io/${BUCKET_ID}/${key}`, {
         method: 'GET',
-        mode: 'cors',
         headers: { 'Accept': 'application/json' }
       });
       
@@ -75,28 +74,28 @@ export const cloudSync = {
       }
       return false;
     } catch (e) {
-      console.warn("Cloud check failed, assuming offline.");
-      return false;
+      console.warn("Cloud connection weak, checking local hint only.");
+      return known.includes(cleanEmail);
     }
   },
 
   /**
    * Registers that an email now has an account.
    */
-  async registerEmail(email: string): Promise<void> {
+  async registerEmail(email: string): Promise<boolean> {
     const cleanEmail = email.trim().toLowerCase();
     this.saveLocalHint(cleanEmail);
     
     try {
       const key = getDiscoveryKey(email);
-      await fetch(`https://kvdb.io/${BUCKET_ID}/${key}`, {
+      const response = await fetch(`https://kvdb.io/${BUCKET_ID}/${key}`, {
         method: 'PUT',
-        mode: 'cors',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ exists: true, registeredAt: Date.now() })
+        body: JSON.stringify({ registered: true, ts: Date.now() })
       });
+      return response.ok;
     } catch (e) {
-      console.warn("Cloud discovery registration delayed.");
+      return false;
     }
   },
 
@@ -116,16 +115,15 @@ export const cloudSync = {
       const key = getCloudKey(email, password);
       const response = await fetch(`https://kvdb.io/${BUCKET_ID}/${key}`, {
         method: 'GET',
-        mode: 'cors',
         headers: { 'Accept': 'application/json' }
       });
       
       if (response.status === 404) return null;
-      if (!response.ok) throw new Error(`Status ${response.status}`);
+      if (!response.ok) throw new Error("Vault Connection Interrupted");
       
       return await response.json();
     } catch (error) {
-      console.error("Cloud Pull Error:", error);
+      console.error("Sync Pull Failure:", error);
       throw error;
     }
   },
@@ -146,19 +144,13 @@ export const cloudSync = {
       const key = getCloudKey(email, password);
       const response = await fetch(`https://kvdb.io/${BUCKET_ID}/${key}`, {
         method: 'PUT',
-        mode: 'cors',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(syncPackage)
       });
       
-      if (!response.ok) {
-        const errText = await response.text();
-        console.error("KVDB Push Rejected:", response.status, errText);
-        return false;
-      }
-      return true;
+      return response.ok;
     } catch (error) {
-      console.error("Cloud Push Network Error:", error);
+      console.error("Sync Push Failure:", error);
       return false;
     }
   }

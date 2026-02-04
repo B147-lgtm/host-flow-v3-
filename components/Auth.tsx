@@ -39,7 +39,6 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   
-  // Registration State
   const [regData, setRegData] = useState({
     firstName: '',
     lastName: '',
@@ -80,11 +79,11 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
       if (remoteData?.currentUser) {
         onLogin(remoteData.currentUser, email, password, remoteData);
       } else {
-        setError("Account found but vault is locked. Check your password.");
+        setError("Invalid credentials. Please verify your password.");
       }
     } catch (err) {
       setIsLoading(false);
-      setError("Cloud unreachable. Please check your connection.");
+      setError("Cloud handshake failed. Please check your internet connection.");
     }
   };
 
@@ -102,6 +101,10 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
     e.preventDefault();
     if (password !== confirmPassword) {
       setError("Passwords do not match.");
+      return;
+    }
+    if (password.length < 6) {
+      setError("Password must be at least 6 characters.");
       return;
     }
     setState('SIGN_UP_ROLE');
@@ -125,22 +128,32 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
       createdAt: new Date().toISOString()
     };
 
-    try {
-      const pushSuccess = await cloudSync.push(email, password, { 
-        currentUser: newUser, 
-        lastSyncedAt: Date.now(),
-        properties: [],
-        allBookings: [],
-        allTransactions: [],
-        allGuests: []
-      });
+    // 1. First, try to initialize the vault with empty data
+    const initialPayload = { 
+      currentUser: newUser, 
+      lastSyncedAt: Date.now(),
+      properties: [],
+      allBookings: [],
+      allTransactions: [],
+      allGuests: []
+    };
 
-      if (pushSuccess) {
-        await cloudSync.registerEmail(email);
-        setTimeout(() => {
+    try {
+      const vaultCreated = await cloudSync.push(email, password, initialPayload);
+      
+      if (vaultCreated) {
+        // 2. Only if vault is ready, register the email globally
+        const registered = await cloudSync.registerEmail(email);
+        
+        if (registered) {
+          setTimeout(() => {
+            setIsLoading(false);
+            onLogin(newUser, email, password, initialPayload);
+          }, 1000);
+        } else {
           setIsLoading(false);
-          onLogin(newUser, email, password, null);
-        }, 1500);
+          setState('CLOUD_ERROR');
+        }
       } else {
         setIsLoading(false);
         setState('CLOUD_ERROR');
@@ -338,7 +351,7 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
              </div>
              <div>
                 <h2 className="text-2xl font-light text-slate-900 uppercase tracking-tight">Cloud Vault Initializing</h2>
-                <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest mt-2">Creating permanent secure ledger...</p>
+                <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest mt-2">Provisioning secure storage...</p>
              </div>
              <div className="flex flex-col items-center gap-4">
                 <Loader2 className="w-8 h-8 text-emerald-600 animate-spin" />
@@ -357,9 +370,9 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
                 <ServerOff className="w-12 h-12" />
              </div>
              <div>
-                <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Cloud Connection Error</h2>
+                <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Handshake Failed</h2>
                 <p className="text-sm text-slate-500 font-medium mt-2 leading-relaxed">
-                  The Cloud Vault could not be initialized. This might be due to a temporary network issue or a server blackout.
+                  The Cloud Vault could not be initialized. This usually happens due to a network timeout or temporary storage blackout.
                 </p>
              </div>
              <div className="space-y-3 pt-4">
@@ -367,17 +380,14 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
                   onClick={startConfirmation}
                   className="w-full py-4 bg-emerald-600 text-white rounded-2xl font-black text-[10px] uppercase tracking-widest shadow-xl flex items-center justify-center gap-2"
                 >
-                  <RefreshCw className="w-4 h-4" /> Try Handshake Again
+                  <RefreshCw className="w-4 h-4" /> Try Again
                 </button>
                 <button 
                   onClick={handleForceProceed}
                   className="w-full py-4 bg-slate-100 text-slate-600 rounded-2xl font-black text-[10px] uppercase tracking-widest"
                 >
-                  Proceed with Local Storage
+                  Offline Mode (Temporary)
                 </button>
-                <p className="text-[9px] text-slate-400 font-bold uppercase mt-4">
-                  * Local Storage mode will sync to the cloud automatically once connection is restored.
-                </p>
              </div>
           </div>
         );
@@ -408,7 +418,7 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
               <span className="cursor-pointer hover:text-emerald-600 transition-colors">Privacy</span>
             </div>
             <div className="flex items-center gap-4">
-              <span className="cursor-pointer hover:text-emerald-600 transition-colors">v9.9.2</span>
+              <span className="text-slate-300">v12.0.1 Stable</span>
             </div>
           </div>
         </div>
