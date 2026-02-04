@@ -18,7 +18,10 @@ import {
   Phone,
   ChevronLeft,
   Leaf,
-  UserCheck
+  UserCheck,
+  WifiOff,
+  RefreshCw,
+  ServerOff
 } from 'lucide-react';
 import { cloudSync } from '../services/cloudService';
 
@@ -26,7 +29,7 @@ interface AuthProps {
   onLogin: (user: User, email: string, password: string, remoteData: any | null) => void;
 }
 
-type AuthState = 'IDENTIFY' | 'PASSWORD' | 'SIGN_UP_PERSONAL' | 'SIGN_UP_SECURITY' | 'SIGN_UP_ROLE' | 'CONFIRMING';
+type AuthState = 'IDENTIFY' | 'PASSWORD' | 'SIGN_UP_PERSONAL' | 'SIGN_UP_SECURITY' | 'SIGN_UP_ROLE' | 'CONFIRMING' | 'CLOUD_ERROR';
 
 const Auth: React.FC<AuthProps> = ({ onLogin }) => {
   const [state, setState] = useState<AuthState>('IDENTIFY');
@@ -51,17 +54,18 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
     setError(null);
     setIsLoading(true);
     
-    // Check if account exists via discovery key
-    const exists = await cloudSync.checkEmailExists(email);
-    
-    setTimeout(() => {
+    try {
+      const exists = await cloudSync.checkEmailExists(email);
       setIsLoading(false);
       if (exists) {
         setState('PASSWORD');
       } else {
         setState('SIGN_UP_PERSONAL');
       }
-    }, 800);
+    } catch (err) {
+      setIsLoading(false);
+      setState('SIGN_UP_PERSONAL');
+    }
   };
 
   const handlePassword = async (e: React.FormEvent) => {
@@ -76,13 +80,11 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
       if (remoteData?.currentUser) {
         onLogin(remoteData.currentUser, email, password, remoteData);
       } else {
-        // If account exists but pull returned null, it's either wrong password 
-        // or the vault was never initialized.
-        setError("Invalid credentials. If this is a new account, please ensure you completed onboarding on your first device.");
+        setError("Account found but vault is locked. Check your password.");
       }
     } catch (err) {
       setIsLoading(false);
-      setError("Cloud security handshake failed. Check your internet connection.");
+      setError("Cloud unreachable. Please check your connection.");
     }
   };
 
@@ -124,8 +126,6 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
     };
 
     try {
-      // CRITICAL: Initialize the Cloud Vault immediately during signup
-      // This prevents the "Incorrect Password" bug on first re-login
       const pushSuccess = await cloudSync.push(email, password, { 
         currentUser: newUser, 
         lastSyncedAt: Date.now(),
@@ -136,7 +136,6 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
       });
 
       if (pushSuccess) {
-        // Register email existence in the cloud discovery index
         await cloudSync.registerEmail(email);
         setTimeout(() => {
           setIsLoading(false);
@@ -144,14 +143,30 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
         }, 1500);
       } else {
         setIsLoading(false);
-        setState('SIGN_UP_ROLE');
-        setError("Cloud Vault initialization failed. Please try again.");
+        setState('CLOUD_ERROR');
       }
     } catch (err) {
       setIsLoading(false);
-      setState('SIGN_UP_ROLE');
-      setError("Cloud connection error. Registry could not be finalized.");
+      setState('CLOUD_ERROR');
     }
+  };
+
+  const handleForceProceed = () => {
+    const newUser: User = {
+      id: `u-${Date.now()}`,
+      name: `${regData.firstName} ${regData.lastName}`,
+      email: email,
+      phone: regData.phone,
+      photoURL: `https://api.dicebear.com/7.x/initials/svg?seed=${regData.firstName}`,
+      provider: 'email',
+      isVerified: true, 
+      role: regData.role,
+      dob: regData.dob,
+      createdAt: new Date().toISOString()
+    };
+    
+    cloudSync.saveLocalHint(email);
+    onLogin(newUser, email, password, null);
   };
 
   const isPasswordMatch = password.length > 0 && password === confirmPassword;
@@ -168,30 +183,13 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
             <div className="space-y-4">
               <div className="relative">
                 <Mail className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                <input 
-                  required
-                  type="email"
-                  placeholder="Email address"
-                  className="w-full pl-12 pr-5 py-4 bg-white border border-slate-200 rounded-xl text-slate-900 outline-none focus:border-emerald-600 focus:ring-4 focus:ring-emerald-50 transition-all font-medium placeholder:text-slate-400 shadow-sm"
-                  value={email}
-                  onChange={e => setEmail(e.target.value)}
-                />
+                <input required type="email" placeholder="Email address" className="w-full pl-12 pr-5 py-4 bg-white border border-slate-200 rounded-xl text-slate-900 outline-none focus:border-emerald-600 focus:ring-4 focus:ring-emerald-50 transition-all font-medium shadow-sm" value={email} onChange={e => setEmail(e.target.value)} />
               </div>
             </div>
             <div className="flex flex-col gap-6 pt-2">
-              <button 
-                type="button" 
-                onClick={startSignUp} 
-                className="text-sm font-bold text-emerald-600 hover:text-emerald-700 text-left w-fit transition-colors"
-              >
-                Create new account
-              </button>
+              <button type="button" onClick={startSignUp} className="text-sm font-bold text-emerald-600 hover:text-emerald-700 text-left w-fit transition-colors">Create new account</button>
               <div className="flex items-center justify-end">
-                <button 
-                  type="submit" 
-                  disabled={isLoading}
-                  className="px-10 py-3.5 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-100 flex items-center justify-center gap-2 min-w-[120px] active:scale-95"
-                >
+                <button type="submit" disabled={isLoading} className="px-10 py-3.5 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition-all shadow-lg flex items-center justify-center gap-2 min-w-[120px] active:scale-95">
                   {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Next'}
                 </button>
               </div>
@@ -205,9 +203,7 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
             <div className="text-center mb-8">
               <div className="flex items-center justify-center gap-2 mb-4">
                 <div className="px-4 py-2 bg-slate-50 rounded-full flex items-center gap-2 border border-slate-200">
-                  <div className="w-6 h-6 bg-emerald-100 rounded-full flex items-center justify-center">
-                    <UserIcon className="w-3.5 h-3.5 text-emerald-600" />
-                  </div>
+                  <div className="w-6 h-6 bg-emerald-100 rounded-full flex items-center justify-center"><UserIcon className="w-3.5 h-3.5 text-emerald-600" /></div>
                   <span className="text-sm font-semibold text-slate-700 truncate max-w-[150px]">{email}</span>
                 </div>
               </div>
@@ -222,24 +218,12 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
             <div className="space-y-4">
               <div className="relative">
                 <Lock className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                <input 
-                  required
-                  autoFocus
-                  type="password"
-                  placeholder="Password"
-                  className="w-full pl-12 pr-5 py-4 bg-white border border-slate-200 rounded-xl text-slate-900 outline-none focus:border-emerald-600 focus:ring-4 focus:ring-emerald-50 transition-all font-medium shadow-sm"
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                />
+                <input required autoFocus type="password" placeholder="Password" className="w-full pl-12 pr-5 py-4 bg-white border border-slate-200 rounded-xl text-slate-900 outline-none focus:border-emerald-600 focus:ring-4 focus:ring-emerald-50 transition-all font-medium shadow-sm" value={password} onChange={e => setPassword(e.target.value)} />
               </div>
             </div>
             <div className="flex items-center justify-between pt-2">
               <button type="button" onClick={() => setState('IDENTIFY')} className="text-sm font-bold text-emerald-600">Back</button>
-              <button 
-                type="submit" 
-                disabled={isLoading}
-                className="px-10 py-3.5 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition-all shadow-lg active:scale-95"
-              >
+              <button type="submit" disabled={isLoading} className="px-10 py-3.5 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition-all shadow-lg active:scale-95">
                 {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Sign In'}
               </button>
             </div>
@@ -324,12 +308,6 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
               <h2 className="text-3xl font-light text-slate-900">Final Step</h2>
               <p className="text-sm text-slate-500 mt-2">Select your hosting role</p>
             </div>
-            {error && (
-              <div className="p-4 bg-rose-50 border border-rose-100 rounded-xl flex items-start gap-3 text-rose-600 text-xs font-medium leading-relaxed mb-4">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                {error}
-              </div>
-            )}
             <div className="space-y-2.5">
               {Object.values(UserRole).map(role => (
                 <button 
@@ -367,8 +345,39 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
                 <div className="bg-emerald-50/50 p-5 rounded-2xl border border-emerald-100 w-full text-left">
                   <p className="text-[10px] font-black text-emerald-800/50 uppercase tracking-widest mb-1">Authenticated Manager</p>
                   <p className="text-sm font-bold text-emerald-900">{regData.firstName} {regData.lastName}</p>
-                  <p className="text-[10px] text-emerald-600 font-bold mt-1 tracking-wider">{email}</p>
                 </div>
+             </div>
+          </div>
+        );
+
+      case 'CLOUD_ERROR':
+        return (
+          <div className="py-12 text-center space-y-8 animate-in zoom-in-95">
+             <div className="w-24 h-24 bg-rose-50 text-rose-600 rounded-full flex items-center justify-center mx-auto">
+                <ServerOff className="w-12 h-12" />
+             </div>
+             <div>
+                <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Cloud Connection Error</h2>
+                <p className="text-sm text-slate-500 font-medium mt-2 leading-relaxed">
+                  The Cloud Vault could not be initialized. This might be due to a temporary network issue or a server blackout.
+                </p>
+             </div>
+             <div className="space-y-3 pt-4">
+                <button 
+                  onClick={startConfirmation}
+                  className="w-full py-4 bg-emerald-600 text-white rounded-2xl font-black text-[10px] uppercase tracking-widest shadow-xl flex items-center justify-center gap-2"
+                >
+                  <RefreshCw className="w-4 h-4" /> Try Handshake Again
+                </button>
+                <button 
+                  onClick={handleForceProceed}
+                  className="w-full py-4 bg-slate-100 text-slate-600 rounded-2xl font-black text-[10px] uppercase tracking-widest"
+                >
+                  Proceed with Local Storage
+                </button>
+                <p className="text-[9px] text-slate-400 font-bold uppercase mt-4">
+                  * Local Storage mode will sync to the cloud automatically once connection is restored.
+                </p>
              </div>
           </div>
         );
@@ -376,19 +385,19 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 font-inter">
+    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 font-inter text-slate-900">
       <div className="max-w-md w-full">
         <div className="text-center mb-10 flex flex-col items-center gap-1">
           <div className="flex items-center justify-center gap-2">
-             <div className="w-10 h-10 bg-emerald-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-emerald-100">
+             <div className="w-10 h-10 bg-emerald-600 rounded-xl flex items-center justify-center text-white shadow-lg">
                 <Leaf className="w-6 h-6" />
              </div>
-             <span className="text-2xl font-bold tracking-tighter text-slate-900">HostFlow</span>
+             <span className="text-2xl font-bold tracking-tighter">HostFlow</span>
           </div>
           <p className="text-[10px] text-emerald-600/50 font-black uppercase tracking-[0.4em] mt-1">Sophisticated Hospitality</p>
         </div>
 
-        <div className="bg-white border border-slate-100 rounded-3xl shadow-2xl shadow-slate-200 overflow-hidden min-h-[600px] flex flex-col p-10 md:p-14">
+        <div className="bg-white border border-slate-100 rounded-3xl shadow-2xl overflow-hidden min-h-[600px] flex flex-col p-10 md:p-14">
           <div className="flex-1 flex flex-col justify-center">
             {renderContent()}
           </div>
@@ -399,13 +408,9 @@ const Auth: React.FC<AuthProps> = ({ onLogin }) => {
               <span className="cursor-pointer hover:text-emerald-600 transition-colors">Privacy</span>
             </div>
             <div className="flex items-center gap-4">
-              <span className="cursor-pointer hover:text-emerald-600 transition-colors">Terms of Service</span>
+              <span className="cursor-pointer hover:text-emerald-600 transition-colors">v9.9.2</span>
             </div>
           </div>
-        </div>
-        
-        <div className="mt-10 flex items-center justify-center gap-2 text-slate-400 text-[9px] font-black uppercase tracking-widest opacity-80">
-           <Fingerprint className="w-4 h-4 text-emerald-500" /> HostFlow Secure Instance v9.8
         </div>
       </div>
     </div>

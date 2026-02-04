@@ -6,7 +6,8 @@
  * It treats each user's email as a unique path to their private cloud storage.
  */
 
-const BUCKET_ID = "hostflow_v9_global_sync"; 
+// Updated Bucket ID to a fresh namespace
+const BUCKET_ID = "hostflow_v11_vault_final"; 
 const LOCAL_DISCOVERY_KEY = "hostflow_known_accounts";
 
 /**
@@ -64,16 +65,17 @@ export const cloudSync = {
       const key = getDiscoveryKey(email);
       const response = await fetch(`https://kvdb.io/${BUCKET_ID}/${key}`, {
         method: 'GET',
+        mode: 'cors',
         headers: { 'Accept': 'application/json' }
       });
       
       if (response.ok) {
-        // Update local hint for next time
         this.saveLocalHint(cleanEmail);
         return true;
       }
       return false;
     } catch (e) {
+      console.warn("Cloud check failed, assuming offline.");
       return false;
     }
   },
@@ -88,7 +90,8 @@ export const cloudSync = {
     try {
       const key = getDiscoveryKey(email);
       await fetch(`https://kvdb.io/${BUCKET_ID}/${key}`, {
-        method: 'POST',
+        method: 'PUT',
+        mode: 'cors',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ exists: true, registeredAt: Date.now() })
       });
@@ -113,15 +116,17 @@ export const cloudSync = {
       const key = getCloudKey(email, password);
       const response = await fetch(`https://kvdb.io/${BUCKET_ID}/${key}`, {
         method: 'GET',
+        mode: 'cors',
         headers: { 'Accept': 'application/json' }
       });
       
       if (response.status === 404) return null;
-      if (!response.ok) throw new Error("Cloud unreachable");
+      if (!response.ok) throw new Error(`Status ${response.status}`);
       
       return await response.json();
     } catch (error) {
-      return null;
+      console.error("Cloud Pull Error:", error);
+      throw error;
     }
   },
 
@@ -140,13 +145,20 @@ export const cloudSync = {
     try {
       const key = getCloudKey(email, password);
       const response = await fetch(`https://kvdb.io/${BUCKET_ID}/${key}`, {
-        method: 'POST',
+        method: 'PUT',
+        mode: 'cors',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(syncPackage)
       });
       
-      return response.ok;
+      if (!response.ok) {
+        const errText = await response.text();
+        console.error("KVDB Push Rejected:", response.status, errText);
+        return false;
+      }
+      return true;
     } catch (error) {
+      console.error("Cloud Push Network Error:", error);
       return false;
     }
   }
